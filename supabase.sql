@@ -34,3 +34,29 @@ create policy "borrar mis totales"  on public.totales for delete to authenticate
 -- from totales t join perfiles p on p.id = t.user_id
 -- where t.fecha >= current_date - 6
 -- group by p.nombre order by promedio;
+
+
+-- =====================================================================
+-- PARTE 2 — Mandarse recetas y comidas entre amigos (versión 3 de la app).
+-- Si ya habías corrido lo de arriba, pegá y corré SOLO desde acá para abajo.
+-- =====================================================================
+create table if not exists public.compartidos (
+  id      uuid primary key default gen_random_uuid(),
+  de      uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  para    uuid not null references auth.users (id) on delete cascade,
+  tipo    text not null check (tipo in ('receta', 'comida')),
+  nombre  text not null check (char_length(nombre) between 1 and 80),
+  datos   jsonb not null check (pg_column_size(datos) < 32000),
+  creado  timestamptz not null default now(),
+  check (de <> para)
+);
+create index if not exists compartidos_para_idx on public.compartidos (para, creado desc);
+alter table public.compartidos enable row level security;
+
+-- Solo ves lo que te mandaron o lo que mandaste vos; solo podés mandar a tu nombre.
+drop policy if exists "ver mis envios"   on public.compartidos;
+drop policy if exists "enviar"           on public.compartidos;
+drop policy if exists "borrar mis envios" on public.compartidos;
+create policy "ver mis envios"    on public.compartidos for select to authenticated using (auth.uid() = para or auth.uid() = de);
+create policy "enviar"            on public.compartidos for insert to authenticated with check (auth.uid() = de);
+create policy "borrar mis envios" on public.compartidos for delete to authenticated using (auth.uid() = para or auth.uid() = de);

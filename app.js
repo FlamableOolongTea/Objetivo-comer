@@ -168,7 +168,7 @@ function startApp(Store) {
   ];
   const UNIT_LABEL = { u: "1 unidad", lata: "1 lata", cda: "1 cda", cdita: "1 cdita", taza: "1 taza", vaso: "1 vaso", feta: "1 feta", plato: "1 plato", copa: "1 copa", bocha: "1 bocha", pote: "1 pote", botella: "1 botella", porcion: "1 porción" };
 
-  const S = { goal: 1600, days: {}, totals: {}, medidas: [], foods: [], tab: "hoy", day: today(), weekOffset: 0, pending: null, busy: false, backToHoy: false };
+  const S = { goal: 1600, days: {}, totals: {}, medidas: [], foods: [], recipes: [], tab: "hoy", day: today(), weekOffset: 0, pending: null, busy: false, backToHoy: false };
 
   // ---------- base de alimentos y lectura del texto ----------
   const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9./ ]+/g, " ").replace(/\s+/g, " ").trim();
@@ -201,6 +201,11 @@ function startApp(Store) {
         ? { n: p.n, portion: true, kp: Number(p.kp) || 0, pg: Number(p.pg) || 0, u: {}, d: Number(p.pg) || 100, mine: true }
         : { n: p.n, k: Number(p.k) || 0, u: p.u ? { u: Number(p.u), porcion: Number(p.u) } : {}, d: Number(p.u) || 100, mine: true };
       list.push({ a: sing(norm(p.n)), f: food, mine: true });
+    }
+    for (const r of S.recipes) {
+      const porc = Number(r.porc) || 1;
+      const food = { n: r.n, portion: true, kp: Math.round(recipeTotal(r) / porc), pg: r.peso > 0 ? r.peso / porc : 0, u: {}, d: 100, mine: true, rec: true };
+      list.push({ a: sing(norm(r.n)), f: food, mine: true });
     }
     list.sort((x, y) => y.a.length - x.a.length || (y.mine ? 1 : 0) - (x.mine ? 1 : 0));
     PROTECT = [...new Set(list.map((e) => e.a).filter((a) => / (con|y|e|mas) /.test(a)))].sort((a, b) => b.length - a.length);
@@ -250,10 +255,12 @@ function startApp(Store) {
       if (qty != null && !(qty > 0)) qty = null;
       if (hit.f.portion) {
         let p, est = false;
-        if (qty != null && (unit === "g" || unit === "ml" || unit === "kg") && hit.f.pg) p = (qty * (unit === "kg" ? 1000 : 1)) / hit.f.pg;
+        const byWeight = unit === "g" || unit === "ml" || unit === "kg";
+        if (qty != null && byWeight && hit.f.pg) p = (qty * (unit === "kg" ? 1000 : 1)) / hit.f.pg;
+        else if (qty != null && byWeight) { p = 1; est = true; } // no sabemos cuánto pesa la porción: suponemos 1
         else if (qty != null) p = qty;
         else { p = 1; est = true; }
-        items.push({ n: hit.f.n, portion: true, p: Math.round(p * 100) / 100, kp: hit.f.kp, est, mine: true });
+        items.push({ n: hit.f.n, portion: true, p: Math.round(p * 100) / 100, kp: hit.f.kp, est, nopg: est && qty != null, mine: true });
         continue;
       }
       const r = gramsFor(hit.f, qty, unit);
@@ -263,6 +270,7 @@ function startApp(Store) {
   }
   const itemKcal = (i) => Math.round(i.portion ? i.p * i.kp : (i.g * i.k100) / 100);
   const cleanName = (t) => sing(norm(t).split(" ").filter((w) => !STOP.has(w) && !(w in UNITS) && !(w in NUMW) && !/^\d/.test(w)).join(" "));
+  const recipeTotal = (r) => (r.items || []).reduce((a, i) => a + (Number(i.k) || 0), 0);
   const pendingTotal = (p) => p.items.reduce((a, i) => a + itemKcal(i), 0) + p.unknown.reduce((a, u) => a + (Number(u.kcal) || 0), 0) + (p.manual || 0);
 
   // ---------- datos ----------
@@ -276,7 +284,7 @@ function startApp(Store) {
     if (t > 0) S.totals[d] = t; else { delete S.totals[d]; if (!dayItems(d).length) delete S.days[d]; }
   }
   function exportData() {
-    return { app: "objetivo-comer", version: 1, exported: new Date().toISOString(), goal: S.goal, days: clone(S.days), totals: clone(S.totals), medidas: clone(S.medidas), foods: clone(S.foods) };
+    return { app: "objetivo-comer", version: 1, exported: new Date().toISOString(), goal: S.goal, days: clone(S.days), totals: clone(S.totals), medidas: clone(S.medidas), foods: clone(S.foods), recipes: clone(S.recipes) };
   }
   function importData(o) {
     if (!o || o.app !== "objetivo-comer") throw new Error("El archivo no es un respaldo de Objetivo Comer.");
@@ -290,6 +298,7 @@ function startApp(Store) {
     for (const [d, k] of Object.entries(o.totals || {})) if (!S.days[d] && !S.totals[d] && k > 0) { S.totals[d] = k; changed.add(d); }
     for (const e of o.medidas || []) { if (e && e.d && !S.medidas.some((x) => x.d === e.d)) S.medidas.push(e); }
     for (const f of o.foods || []) { if (f && f.n && !S.foods.some((x) => norm(x.n) === norm(f.n))) S.foods.push(f); }
+    for (const r of o.recipes || []) { const c = cleanRecipe(r); if (c && !S.recipes.some((x) => norm(x.n) === norm(c.n))) S.recipes.push(c); }
     if (o.goal && !Object.keys(S.totals).length) S.goal = o.goal;
     rebuildIndex();
     return [...changed];
@@ -339,9 +348,9 @@ function startApp(Store) {
       if (!list.length) return "";
       const sub = list.reduce((a, i) => a + i.kcal, 0);
       return `<div class="meal-group"><div class="meal-head"><h3>${m}</h3><span>${fmt(sub)} kcal</span></div>
-        ${list.map((i) => `<div class="item"><div class="body"><div class="desc">${esc(i.desc)}</div>${
+        ${list.map((i) => `<div class="item"><div class="body"><div class="desc">${esc(i.desc)}${i.from ? ` <span class="q">· de ${esc(i.from)}</span>` : ""}</div>${
           i.items && i.items.length ? `<div class="det">${i.items.map((x) => `${esc(x.n)}${x.q ? " " + esc(x.q) : ""} · ${fmt(x.k)}`).join(" — ")}</div>` : ""
-        }</div><div class="kc">${fmt(i.kcal)}</div><button class="del" type="button" data-del="${esc(i.id)}" aria-label="Borrar">×</button></div>`).join("")}
+        }</div><div class="kc">${fmt(i.kcal)}</div>${Store.share ? `<button class="del send" type="button" data-send="${esc(i.id)}" aria-label="Enviar a un amigo" title="Enviar a un amigo">↗</button>` : ""}<button class="del" type="button" data-del="${esc(i.id)}" aria-label="Borrar">×</button></div>`).join("")}
       </div>`;
     }).join("");
   }
@@ -352,7 +361,7 @@ function startApp(Store) {
     const canAsk = Store.canAsk && Store.canAsk();
     box.innerHTML = `<div class="card pending">
       <h3>${esc(p.meal)} · revisá y corregí las cantidades</h3>
-      ${p.items.map((i, ix) => `<div class="pi"><div class="n">${esc(i.n)}<small>${i.portion ? `${fmt(i.kp)} kcal por porción · cantidad de porciones${i.est ? " (supuse 1)" : ""}` : `${i.k100} kcal/100 g${i.est ? " · porción estimada" : ""}`}${i.src ? " · " + esc(i.src) : ""}</small></div>
+      ${p.items.map((i, ix) => `<div class="pi"><div class="n">${esc(i.n)}<small>${i.portion ? `${fmt(i.kp)} kcal por porción · cantidad de porciones${i.est ? " (supuse 1" + (i.nopg ? "; cargá el peso de la porción para usar gramos" : "") + ")" : ""}` : `${i.k100} kcal/100 g${i.est ? " · porción estimada" : ""}`}${i.src ? " · " + esc(i.src) : ""}</small></div>
         ${i.portion ? `<input type="number" inputmode="decimal" min="0" step="0.5" value="${i.p}" data-pp="${ix}" aria-label="Porciones de ${esc(i.n)}">` : `<input type="number" inputmode="decimal" min="0" value="${i.g}" data-pg="${ix}" aria-label="Gramos de ${esc(i.n)}">`}<div class="k" data-pk="${ix}">${fmt(itemKcal(i))}</div>
         <button class="del" type="button" data-prm="${ix}" aria-label="Quitar">×</button></div>`).join("")}
       ${p.manual ? `<div class="pi"><div class="n">Calorías cargadas a mano</div><span></span><div class="k">${fmt(p.manual)}</div><span></span></div>` : ""}
@@ -595,6 +604,183 @@ Alimentos: ${JSON.stringify(list).slice(0, 1500)}`;
     if (S.backToHoy) { S.backToHoy = false; setTab("hoy"); renderHoy(); }
   }
 
+  // ---------- RECETAS ----------
+  // Una receta guarda sus ingredientes con las kcal que les pusiste. Después se carga como "1 porción de <nombre>".
+  const num = (v, lo, hi) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : 0; };
+  function cleanRecipe(r) {
+    if (!r || typeof r !== "object") return null;
+    const n = String(r.n || "").trim().slice(0, 60);
+    const items = (Array.isArray(r.items) ? r.items : []).slice(0, 60)
+      .map((i) => ({ n: String((i && i.n) || "").trim().slice(0, 60), q: String((i && i.q) || "").trim().slice(0, 30), k: Math.round(num(i && i.k, 0, 20000)) }))
+      .filter((i) => i.n);
+    if (!n || !norm(n) || !items.length) return null;
+    return { id: String(r.id || uid()).slice(0, 40), n, porc: num(r.porc, 0.5, 100) || 1, peso: Math.round(num(r.peso, 0, 50000)), items, from: r.from ? String(r.from).slice(0, 40) : "" };
+  }
+  let R = null; // receta que se está armando
+  function newRecipe() { return { id: null, n: "", porc: 1, peso: 0, items: [{ n: "", q: "", k: "" }] }; }
+  function renderRecipeForm() {
+    if (!R) R = newRecipe();
+    $("#recTitle").textContent = R.id ? "Editar receta" : "Nueva receta";
+    $("#rName").value = R.n; $("#rPorc").value = R.porc; $("#rPeso").value = R.peso || "";
+    $("#rItems").innerHTML = R.items.map((i, ix) => `<div class="ri">
+      <input type="text" placeholder="Ingrediente" maxlength="60" value="${esc(i.n)}" data-rn="${ix}" aria-label="Ingrediente ${ix + 1}">
+      <input type="text" placeholder="cant." maxlength="30" value="${esc(i.q)}" data-rq="${ix}" aria-label="Cantidad del ingrediente ${ix + 1}">
+      <input type="number" inputmode="numeric" min="0" placeholder="kcal" value="${esc(i.k)}" data-rk="${ix}" aria-label="kcal del ingrediente ${ix + 1}">
+      <button class="del" type="button" data-rrm="${ix}" aria-label="Quitar ingrediente">×</button></div>`).join("");
+    refreshRecipeTotals();
+  }
+  function refreshRecipeTotals() {
+    const t = recipeTotal(R), porc = Number(R.porc) || 1;
+    $("#rTotal").textContent = fmt(t);
+    $("#rPer").textContent = porc === 1 ? "es 1 porción" : `${fmt(t / porc)} kcal por porción (${fmt1(porc)} porciones)`;
+  }
+  function parseIntoRecipe() {
+    const text = $("#rText").value.trim();
+    if (!text) { toast("Escribí los ingredientes con sus cantidades."); return; }
+    const r = parseMeal(text);
+    const rows = [
+      ...r.items.map((i) => ({ n: i.n, q: i.portion ? `${fmt1(i.p)} porc.` : `${i.g} g`, k: itemKcal(i) })),
+      ...r.unknown.map((u) => ({ n: u.t.slice(0, 60), q: "", k: "" })),
+    ];
+    if (!rows.length) { toast("No reconocí ningún ingrediente."); return; }
+    R.items = [...R.items.filter((i) => i.n || Number(i.k) > 0), ...rows];
+    $("#rText").value = "";
+    renderRecipeForm();
+    if (r.unknown.length) toast(`${r.unknown.length === 1 ? "Un ingrediente no está" : r.unknown.length + " ingredientes no están"} en la base: poné sus kcal a mano.`);
+  }
+  function saveRecipe(ev) {
+    ev.preventDefault();
+    R.n = $("#rName").value.trim(); R.porc = Number($("#rPorc").value) || 1; R.peso = Number($("#rPeso").value) || 0;
+    const missing = R.items.filter((i) => i.n && !(Number(i.k) >= 0 && String(i.k) !== ""));
+    if (!R.n) { toast("Poné un nombre a la receta."); $("#rName").focus(); return; }
+    if (missing.length) { toast(`Falta poner las kcal de: ${missing.map((i) => i.n).join(", ")}`); return; }
+    const c = cleanRecipe(R);
+    if (!c) { toast("Agregá al menos un ingrediente con sus kcal."); return; }
+    if (R.id) c.id = R.id;
+    const old = S.recipes.find((x) => x.id === c.id);
+    if (old && old.from) c.from = old.from;
+    S.recipes = [...S.recipes.filter((x) => x.id !== c.id && norm(x.n) !== norm(c.n)), c];
+    rebuildIndex(); Store.save("recipes");
+    R = newRecipe(); renderRecetas(); renderHoyChips();
+    toast(`Receta guardada: ${c.n}`);
+  }
+  function renderRecetas() {
+    renderRecipeForm();
+    const list = [...S.recipes].sort((a, b) => a.n.localeCompare(b.n));
+    const canSend = !!Store.share;
+    $("#myRecipes").innerHTML = list.length
+      ? list.map((r) => {
+        const t = recipeTotal(r), porc = Number(r.porc) || 1;
+        return `<div class="rec"><div class="frow"><div class="n">${esc(r.n)}<small>${porc === 1 ? "1 porción" : fmt1(porc) + " porciones"} · ${fmt(t)} kcal en total${r.peso ? ` · ${fmt(r.peso)} g` : ""}${r.from ? ` · de ${esc(r.from)}` : ""}</small></div><div class="k">${fmt(t / porc)} kcal/porción</div></div>
+          <details><summary>Ingredientes (${r.items.length})</summary><div class="det">${r.items.map((i) => `<div class="it-row"><span>${esc(i.n)}${i.q ? ` <span class="q">${esc(i.q)}</span>` : ""}</span><span>${fmt(i.k)}</span></div>`).join("")}</div></details>
+          <div class="acts"><button type="button" class="mini" data-ruse="${esc(r.id)}">Cargar en Hoy</button><button type="button" class="mini" data-redit="${esc(r.id)}">Editar</button>${canSend ? `<button type="button" class="mini" data-rsend="${esc(r.id)}">Enviar</button>` : ""}<button class="del" type="button" data-rdel="${esc(r.id)}" aria-label="Borrar receta">×</button></div></div>`;
+      }).join("")
+      : `<p class="hint">Todavía no tenés recetas. Armá una arriba: ponés cada ingrediente con sus calorías, cuántas porciones rinde, y después la cargás en Hoy como "1 porción de ${esc(R && R.n ? R.n : "guiso")}".</p>`;
+  }
+  function useRecipe(r, porc) {
+    const box = $("#food");
+    const add = `${porc || 1} porción de ${r.n.toLowerCase()}`;
+    box.value = box.value.trim() ? `${box.value.trim().replace(/[,;]$/, "")}, ${add}` : add;
+  }
+  function renderHoyChips() {
+    const el = $("#recChips");
+    const list = [...S.recipes].sort((a, b) => a.n.localeCompare(b.n));
+    el.hidden = !list.length;
+    el.innerHTML = list.length ? `<span class="hint">Recetas:</span>${list.map((r) => `<button type="button" class="chip rchip" data-rchip="${esc(r.id)}">${esc(r.n)}</button>`).join("")}` : "";
+  }
+
+  // ---------- ENVIAR Y RECIBIR ----------
+  let sendWhat = null;
+  function openSend(tipo, nombre, datos) {
+    if (!Store.share) return;
+    const st = Store.shareState ? Store.shareState() : { ok: true };
+    if (!st.ok) { toast(st.msg); return; }
+    const people = Store.people ? Store.people() : [];
+    if (!people.length) { toast("Todavía no hay otras personas con cuenta. Cuando tus amigos creen la suya, aparecen acá."); return; }
+    sendWhat = { tipo, nombre, datos };
+    const dlg = $("#sendDlg");
+    $("#sendTitle").textContent = `Enviar ${tipo === "receta" ? "la receta" : "la comida"} “${nombre}”`;
+    $("#sendPeople").innerHTML = (people.length > 1 ? `<label class="chk"><input type="checkbox" id="sendAll">Todos</label>` : "") +
+      people.map((p) => `<label class="chk"><input type="checkbox" data-to="${esc(p.id)}" ${people.length === 1 ? "checked" : ""}>${esc(p.name || "Sin nombre")}</label>`).join("");
+    $("#sendMsg").hidden = true;
+    if (dlg.showModal) dlg.showModal(); else dlg.setAttribute("open", "");
+  }
+  async function doSend() {
+    const to = [...document.querySelectorAll("#sendPeople [data-to]:checked")].map((b) => b.dataset.to);
+    const msg = $("#sendMsg");
+    if (!to.length) { msg.textContent = "Elegí a quién mandárselo."; msg.hidden = false; return; }
+    const btn = $("#sendGo"); btn.disabled = true;
+    try {
+      await Store.share(to, sendWhat.tipo, sendWhat.nombre, sendWhat.datos);
+      closeSend();
+      toast(to.length === 1 ? "Enviado" : `Enviado a ${to.length} personas`);
+    } catch (e) {
+      msg.textContent = (e && e.message) || "No se pudo enviar."; msg.hidden = false;
+    } finally { btn.disabled = false; }
+  }
+  function closeSend() { const d = $("#sendDlg"); if (d.close) d.close(); else d.removeAttribute("open"); sendWhat = null; }
+  function sendMeal(id) {
+    const it = dayItems(S.day).find((i) => i.id === id); if (!it) return;
+    openSend("comida", it.desc.slice(0, 80), { desc: it.desc, kcal: it.kcal, meal: it.meal, items: it.items || [] });
+  }
+  function sendRecipe(id) {
+    const r = S.recipes.find((x) => x.id === id); if (!r) return;
+    openSend("receta", r.n, { n: r.n, porc: r.porc, peso: r.peso, items: r.items });
+  }
+
+  function renderInbox() {
+    const box = $("#inbox");
+    const list = Store.inbox ? Store.inbox() : [];
+    const badge = $("#amigosBadge");
+    if (badge) { badge.textContent = list.length ? String(list.length) : ""; badge.hidden = !list.length; }
+    const warn = Store.inboxWarning ? Store.inboxWarning() : "";
+    if (!list.length) { box.innerHTML = warn ? `<div class="notice">${esc(warn)}</div>` : ""; return; }
+    box.innerHTML = `<div class="card"><h3>Te mandaron</h3>${list.map((m) => {
+      const d = m.datos || {};
+      if (m.tipo === "receta") {
+        const r = cleanRecipe(d);
+        if (!r) return "";
+        const t = recipeTotal(r), porc = r.porc || 1;
+        return `<div class="rec"><div class="frow"><div class="n"><span class="tag">Receta</span> ${esc(r.n)}<small>de ${esc(m.fromName)} · ${porc === 1 ? "1 porción" : fmt1(porc) + " porciones"} · ${fmt(t)} kcal en total</small></div><div class="k">${fmt(t / porc)} kcal/porción</div></div>
+          <details><summary>Ingredientes (${r.items.length})</summary><div class="det">${r.items.map((i) => `<div class="it-row"><span>${esc(i.n)}${i.q ? ` <span class="q">${esc(i.q)}</span>` : ""}</span><span>${fmt(i.k)}</span></div>`).join("")}</div></details>
+          <div class="acts"><button type="button" class="mini primary-mini" data-iacc="${esc(m.id)}">Guardar en mis recetas</button><button type="button" class="mini" data-idis="${esc(m.id)}">Descartar</button></div></div>`;
+      }
+      const kcal = Math.round(num(d.kcal, 0, 20000));
+      const det = Array.isArray(d.items) ? d.items.slice(0, 40) : [];
+      return `<div class="rec"><div class="frow"><div class="n"><span class="tag">Comida</span> ${esc(String(d.desc || m.nombre).slice(0, 300))}<small>de ${esc(m.fromName)}${d.meal ? " · " + esc(String(d.meal).slice(0, 20)) : ""}</small></div><div class="k">${fmt(kcal)} kcal</div></div>
+        ${det.length ? `<div class="det">${det.map((x) => `${esc(String(x.n || "").slice(0, 60))}${x.q ? " " + esc(String(x.q).slice(0, 30)) : ""} · ${fmt(num(x.k, 0, 20000))}`).join(" — ")}</div>` : ""}
+        <div class="acts"><button type="button" class="mini primary-mini" data-iday="${esc(m.id)}">Sumar a hoy</button><button type="button" class="mini" data-ifood="${esc(m.id)}">Guardar como alimento</button><button type="button" class="mini" data-idis="${esc(m.id)}">Descartar</button></div></div>`;
+    }).join("")}</div>`;
+  }
+  function inboxAction(kind, id) {
+    const m = (Store.inbox ? Store.inbox() : []).find((x) => x.id === id); if (!m) return;
+    const d = m.datos || {};
+    if (kind === "acc") {
+      const r = cleanRecipe({ ...d, id: uid(), from: m.fromName });
+      if (!r) { toast("La receta llegó vacía."); return; }
+      if (S.recipes.some((x) => norm(x.n) === norm(r.n))) r.n = `${r.n} (${m.fromName})`.slice(0, 60);
+      S.recipes = [...S.recipes, r];
+      rebuildIndex(); Store.save("recipes"); renderRecetas(); renderHoyChips();
+      toast(`Receta guardada: ${r.n}. La cargás escribiendo "1 porción de ${r.n.toLowerCase()}".`);
+    } else if (kind === "day") {
+      const kcal = Math.round(num(d.kcal, 0, 20000));
+      const det = (Array.isArray(d.items) ? d.items : []).slice(0, 40).map((x) => ({ n: String(x.n || "").slice(0, 60), q: String(x.q || "").slice(0, 30), k: Math.round(num(x.k, 0, 20000)) }));
+      const t = today();
+      S.days[t] = [...dayItems(t), { id: uid(), meal: defaultMeal(), desc: String(d.desc || m.nombre).slice(0, 300), kcal, items: det, at: Date.now(), from: m.fromName }];
+      recomputeTotal(t); Store.save("log", t);
+      toast(`Sumado a hoy (${defaultMeal()}): ${fmt(kcal)} kcal`);
+    } else if (kind === "food") {
+      const sug = cleanName(String(m.nombre)).slice(0, 60) || String(m.nombre).slice(0, 60);
+      const n = String(window.prompt("¿Con qué nombre lo guardás? (así lo vas a escribir al cargar)", sug) || "").trim().slice(0, 60);
+      if (!n || !norm(n)) return;
+      S.foods = [...S.foods.filter((f) => norm(f.n) !== norm(n)), { id: uid(), mode: "porcion", n, kp: Math.round(num(d.kcal, 0, 5000)), pg: 0 }];
+      rebuildIndex(); Store.save("foods");
+      toast(`Guardado en tus alimentos como “${n}”`);
+    }
+    Store.dismiss(id);
+    renderAll();
+  }
+
   // ---------- AMIGOS ----------
   let friendsSeq = 0;
   async function renderFriends() {
@@ -631,8 +817,8 @@ Alimentos: ${JSON.stringify(list).slice(0, 1500)}`;
   }
 
   // ---------- general ----------
-  function renderAll() { renderHoy(); renderSemana(); renderMedidas(); renderAlimentos(); renderFriends(); }
-  const TABS = ["hoy", "semana", "medidas", "alimentos", "amigos"];
+  function renderAll() { renderHoy(); renderHoyChips(); renderSemana(); renderMedidas(); renderRecetas(); renderAlimentos(); renderFriends(); renderInbox(); }
+  const TABS = ["hoy", "semana", "medidas", "recetas", "alimentos", "amigos"];
   function setTab(t) {
     S.tab = t;
     for (const id of TABS) $("#tab-" + id).hidden = id !== t;
@@ -670,7 +856,54 @@ Alimentos: ${JSON.stringify(list).slice(0, 1500)}`;
       if (t.dataset.uk != null) { p.unknown[+t.dataset.uk].kcal = t.value; refreshPendingTotals(); }
       if (t.dataset.us != null) p.unknown[+t.dataset.us].save = t.checked;
     });
-    $("#meals").addEventListener("click", (e) => { const b = e.target.closest("[data-del]"); if (b) deleteItem(b.dataset.del); });
+    $("#meals").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-del]"); if (b) { deleteItem(b.dataset.del); return; }
+      const s = e.target.closest("[data-send]"); if (s) sendMeal(s.dataset.send);
+    });
+    $("#recChips").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-rchip]"); if (!b) return;
+      const r = S.recipes.find((x) => x.id === b.dataset.rchip); if (r) { useRecipe(r); $("#food").focus(); }
+    });
+    // recetas
+    $("#recForm").addEventListener("submit", saveRecipe);
+    $("#rName").addEventListener("input", (e) => (R.n = e.target.value));
+    $("#rPeso").addEventListener("input", (e) => (R.peso = Number(e.target.value) || 0));
+    $("#rPorc").addEventListener("input", (e) => { R.porc = Number(e.target.value) || 1; refreshRecipeTotals(); });
+    $("#rItems").addEventListener("input", (e) => {
+      const t = e.target;
+      if (t.dataset.rn != null) R.items[+t.dataset.rn].n = t.value;
+      if (t.dataset.rq != null) R.items[+t.dataset.rq].q = t.value;
+      if (t.dataset.rk != null) { R.items[+t.dataset.rk].k = t.value; refreshRecipeTotals(); }
+    });
+    $("#rItems").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-rrm]"); if (!b) return;
+      R.items.splice(+b.dataset.rrm, 1); if (!R.items.length) R.items.push({ n: "", q: "", k: "" }); renderRecipeForm();
+    });
+    $("#rAdd").addEventListener("click", () => { R.items.push({ n: "", q: "", k: "" }); renderRecipeForm(); const ins = document.querySelectorAll("#rItems [data-rn]"); ins[ins.length - 1].focus(); });
+    $("#rParse").addEventListener("click", parseIntoRecipe);
+    $("#rReset").addEventListener("click", () => { R = newRecipe(); renderRecipeForm(); });
+    $("#myRecipes").addEventListener("click", (e) => {
+      const b = e.target.closest("button"); if (!b) return;
+      const id = b.dataset.ruse || b.dataset.redit || b.dataset.rsend || b.dataset.rdel;
+      const r = S.recipes.find((x) => x.id === id); if (!r) return;
+      if (b.dataset.ruse) { useRecipe(r); setTab("hoy"); $("#food").focus(); }
+      else if (b.dataset.redit) { R = { id: r.id, n: r.n, porc: r.porc, peso: r.peso || 0, items: clone(r.items) }; renderRecipeForm(); $("#recForm").scrollIntoView({ behavior: "smooth", block: "start" }); }
+      else if (b.dataset.rsend) sendRecipe(r.id);
+      else if (b.dataset.rdel && window.confirm(`¿Borrar la receta “${r.n}”?`)) { S.recipes = S.recipes.filter((x) => x.id !== r.id); rebuildIndex(); Store.save("recipes"); renderRecetas(); renderHoyChips(); }
+    });
+    // enviar / recibir
+    $("#sendGo").addEventListener("click", doSend);
+    $("#sendCancel").addEventListener("click", closeSend);
+    $("#sendPeople").addEventListener("change", (e) => {
+      if (e.target.id === "sendAll") document.querySelectorAll("#sendPeople [data-to]").forEach((c) => (c.checked = e.target.checked));
+    });
+    $("#inbox").addEventListener("click", (e) => {
+      const b = e.target.closest("button"); if (!b) return;
+      if (b.dataset.iacc) inboxAction("acc", b.dataset.iacc);
+      else if (b.dataset.iday) inboxAction("day", b.dataset.iday);
+      else if (b.dataset.ifood) inboxAction("food", b.dataset.ifood);
+      else if (b.dataset.idis) { Store.dismiss(b.dataset.idis); renderInbox(); }
+    });
     $("#prevDay").addEventListener("click", () => { S.day = addDays(S.day, -1); S.pending = null; renderHoy(); });
     $("#nextDay").addEventListener("click", () => { if (S.day < today()) { S.day = addDays(S.day, 1); S.pending = null; renderHoy(); } });
     $("#prevWeek").addEventListener("click", () => { S.weekOffset--; renderSemana(); });
@@ -708,7 +941,7 @@ Alimentos: ${JSON.stringify(list).slice(0, 1500)}`;
     render: (what) => {
       if (!what) return renderAll();
       if (what === "foods") rebuildIndex();
-      ({ hoy: renderHoy, semana: renderSemana, medidas: renderMedidas, alimentos: renderAlimentos, friends: renderFriends, foods: renderAlimentos, log: () => { renderHoy(); renderSemana(); } })[what]?.();
+      ({ hoy: renderHoy, semana: renderSemana, medidas: renderMedidas, alimentos: renderAlimentos, friends: () => { renderFriends(); renderInbox(); }, foods: renderAlimentos, recipes: () => { renderRecetas(); renderHoyChips(); }, log: () => { renderHoy(); renderSemana(); } })[what]?.();
     },
   };
   rebuildIndex();
@@ -723,12 +956,12 @@ Alimentos: ${JSON.stringify(list).slice(0, 1500)}`;
 const PwaStore = (function () {
   let api, sb = null, session = null, syncing = false, syncTimer = null;
   const KD = "oc-data-v1", KM = "oc-meta-v1";
-  let M = { dirty: [], profileDirty: true, nombre: "", friends: [], lastSync: 0, myId: null, lastError: "" };
+  let M = { dirty: [], profileDirty: true, nombre: "", friends: [], lastSync: 0, myId: null, lastError: "", inbox: [], inboxDone: [], shareMissing: false };
 
   function load() {
     try {
       const d = JSON.parse(localStorage.getItem(KD) || "null");
-      if (d) Object.assign(api.S, { days: d.days || {}, totals: d.totals || {}, medidas: d.medidas || [], foods: d.foods || [], goal: d.goal || 1600 });
+      if (d) Object.assign(api.S, { days: d.days || {}, totals: d.totals || {}, medidas: d.medidas || [], foods: d.foods || [], recipes: d.recipes || [], goal: d.goal || 1600 });
       const m = JSON.parse(localStorage.getItem(KM) || "null");
       if (m) M = Object.assign(M, m);
     } catch (e) {}
@@ -736,7 +969,7 @@ const PwaStore = (function () {
   function persist() {
     const S = api.S;
     try {
-      localStorage.setItem(KD, JSON.stringify({ days: S.days, totals: S.totals, medidas: S.medidas, foods: S.foods, goal: S.goal }));
+      localStorage.setItem(KD, JSON.stringify({ days: S.days, totals: S.totals, medidas: S.medidas, foods: S.foods, recipes: S.recipes, goal: S.goal }));
       localStorage.setItem(KM, JSON.stringify(M));
     } catch (e) { api.toast("El teléfono no dejó guardar. Descargá un respaldo desde Alimentos."); }
   }
@@ -803,6 +1036,7 @@ const PwaStore = (function () {
       if (t.error) throw t.error;
       M.friends = (p.data || []).map((r) => ({ id: r.id, name: r.nombre, goal: r.meta, totals: {} }));
       for (const r of t.data || []) { const f = M.friends.find((x) => x.id === r.user_id); if (f) f.totals[r.fecha] = r.kcal; }
+      await syncInbox(uidv);
       M.lastSync = Date.now(); M.lastError = "";
     } catch (e) {
       M.lastError = (e && e.message) || "error";
@@ -810,6 +1044,43 @@ const PwaStore = (function () {
       syncing = false; persist(); api.render("friends");
     }
   }
+
+  // Recetas y comidas que te mandan (tabla "compartidos"). Si la tabla no existe, lo demás sigue andando.
+  const isMissing = (e) => e && (e.code === "42P01" || e.code === "PGRST205" || /compartidos/.test(e.message || ""));
+  async function syncInbox(uidv) {
+    if (M.inboxDone.length) {
+      const ids = [...M.inboxDone];
+      const { error } = await sb.from("compartidos").delete().in("id", ids);
+      if (!error) M.inboxDone = M.inboxDone.filter((x) => !ids.includes(x));
+    }
+    const { data, error } = await sb.from("compartidos").select("id,de,tipo,nombre,datos,creado").eq("para", uidv).order("creado", { ascending: false }).limit(50);
+    if (error) { M.shareMissing = isMissing(error); if (!M.shareMissing) throw error; return; }
+    M.shareMissing = false;
+    M.inbox = (data || []).filter((r) => !M.inboxDone.includes(r.id));
+  }
+  function nameOf(id) { const f = M.friends.find((x) => x.id === id); return (f && f.name) || "alguien"; }
+  function inbox() { return M.inbox.filter((r) => !M.inboxDone.includes(r.id)).map((r) => ({ ...r, fromName: nameOf(r.de) })); }
+  function dismiss(id) {
+    M.inbox = M.inbox.filter((r) => r.id !== id);
+    if (!M.inboxDone.includes(id)) M.inboxDone.push(id);
+    persist(); api.render("friends"); sync();
+  }
+  function people() { return M.friends.filter((f) => f.id !== M.myId).sort((a, b) => (a.name || "").localeCompare(b.name || "")); }
+  function shareState() {
+    if (!sb) return { ok: false, msg: "Para enviar falta configurar Supabase (ver LEEME.md)." };
+    if (!session) return { ok: false, msg: "Para enviar, entrá con tu cuenta en la pestaña Amigos." };
+    if (!navigator.onLine) return { ok: false, msg: "Necesitás internet para enviar." };
+    if (M.shareMissing) return { ok: false, msg: "Falta crear la tabla para compartir en Supabase (supabase.sql, parte 2)." };
+    return { ok: true };
+  }
+  async function share(to, tipo, nombre, datos) {
+    const st = shareState(); if (!st.ok) throw new Error(st.msg);
+    const de = session.user.id;
+    const rows = to.filter((id) => id !== de).map((para) => ({ de, para, tipo, nombre: String(nombre).slice(0, 80) || "Sin nombre", datos }));
+    const { error } = await sb.from("compartidos").insert(rows);
+    if (error) { if (isMissing(error)) { M.shareMissing = true; persist(); throw new Error(shareState().msg); } throw new Error(/size|check/i.test(error.message) ? "Es demasiado grande para enviar." : "No se pudo enviar: " + error.message); }
+  }
+  function inboxWarning() { return session && M.shareMissing ? "Para mandarse recetas y comidas falta crear la tabla “compartidos” en Supabase (supabase.sql, parte 2)." : ""; }
 
   function save(kind, d) {
     if (kind === "log" && d) markDirty(d);
@@ -883,7 +1154,7 @@ const PwaStore = (function () {
     el.innerHTML = `<div class="card stack"><h3>Compartiendo como ${(M.nombre || session.user.email).replace(/[<>&]/g, "")}</h3>${statusLine()}
       <div class="row"><button class="ghost" type="button" id="aSync">Actualizar ahora</button><button class="ghost" type="button" id="aOut">Salir</button></div></div>`;
     el.querySelector("#aSync").addEventListener("click", () => { M.lastError = ""; sync(); });
-    el.querySelector("#aOut").addEventListener("click", async () => { try { await sb.auth.signOut(); } catch (e) {} M.friends = []; persist(); el.dataset.state = ""; api.render("friends"); });
+    el.querySelector("#aOut").addEventListener("click", async () => { try { await sb.auth.signOut(); } catch (e) {} M.friends = []; M.inbox = []; persist(); el.dataset.state = ""; api.render("friends"); });
   }
 
   function renderBackup(el) {
@@ -910,7 +1181,7 @@ const PwaStore = (function () {
     });
   }
 
-  return { init, save, friends, renderAccount, renderBackup, canAsk: () => false, friendsEmpty: "Cuando cargues comidas, acá aparecen tus totales del día y los de tus amigos." };
+  return { init, save, friends, renderAccount, renderBackup, canAsk: () => false, share, shareState, people, inbox, dismiss, inboxWarning, friendsEmpty: "Cuando cargues comidas, acá aparecen tus totales del día y los de tus amigos." };
 })();
 
 window.OC = startApp(PwaStore);

@@ -77,11 +77,25 @@ Probalo: poné el teléfono en modo avión y abrí la app.
 Pasale la dirección a tus amigos: la instalan, crean su cuenta y aparecen en tu pestaña Amigos.
 
 **Privacidad:** se suben solo tu nombre, tu meta y el total de kcal de cada día.
-Lo que comiste en detalle, tus medidas y tus alimentos nunca salen del teléfono.
+Lo que comiste en detalle, tus medidas y tus alimentos nunca salen del teléfono,
+salvo las recetas o comidas que vos elijas enviarle a alguien.
 Cuando ya se hayan sumado todos, podés cerrar las altas nuevas en
 *Authentication → Sign In / Providers → Allow new users to sign up* (desactivar).
 
 ---
+
+## Recetas y compartir con amigos (versión 3)
+
+- **Recetas** (pestaña nueva): ponés cada ingrediente con sus kcal (o las calculás con la base de alimentos),
+  cuántas porciones rinde y, si querés, el peso total. Después en Hoy escribís "1 porción de guiso"
+  (o "300 g de guiso" si cargaste el peso), o tocás la receta en la fila *Recetas*.
+- **Enviar**: en Recetas el botón *Enviar*, y en Hoy el botón **↗** al lado de cada comida.
+  Elegís a quién (o *Todos*). A la otra persona le llega en **Amigos → Te mandaron**, donde puede
+  guardar la receta, sumar la comida a su día o guardarla como alimento.
+- Para que funcione hay que crear una tabla nueva en Supabase **una sola vez**:
+  SQL Editor → New query → pegá **solo la PARTE 2** del final de `supabase.sql` → Run.
+  (Si corrés el archivo entero de nuevo, da error porque las tablas de la parte 1 ya existen.)
+- Enviar necesita internet y estar con la cuenta iniciada. Solo se sube lo que elegís mandar.
 
 ## Cómo funciona sin internet
 
